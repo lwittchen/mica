@@ -1,13 +1,14 @@
 """Curses TUI for the Pomodoro app with live clock and weather."""
 
 import curses
-from datetime import datetime, timedelta
 import locale
+from datetime import datetime, timedelta
+from typing import Final
 
 from pomodoro.timer import PomodoroTimer, TimerConfig, TimerMode
 from pomodoro.weather import WeatherService, WeatherState
 
-BIG_DIGITS: dict[str, tuple[str, ...]] = {
+BIG_DIGITS: Final[dict[str, tuple[str, ...]]] = {
     "0": (
         " ███ ",
         "█   █",
@@ -87,20 +88,31 @@ BIG_DIGITS: dict[str, tuple[str, ...]] = {
     ),
 }
 
-MIN_WIDTH = 54
-MIN_HEIGHT = 20
+MIN_WIDTH: Final[int] = 54
+MIN_HEIGHT: Final[int] = 20
+CARD_MAX_WIDTH: Final[int] = 74
+CARD_HEIGHT: Final[int] = 20
+POLL_TIMEOUT_MS: Final[int] = 100
+MAX_LOCATION_LENGTH: Final[int] = 40
 
-COLOR_FOCUS = 1
-COLOR_SHORT_BREAK = 2
-COLOR_LONG_BREAK = 3
-COLOR_CLOCK = 4
-COLOR_WEATHER = 5
-COLOR_BORDER = 6
-COLOR_BANNER = 7
+COLOR_FOCUS: Final[int] = 1
+COLOR_SHORT_BREAK: Final[int] = 2
+COLOR_LONG_BREAK: Final[int] = 3
+COLOR_CLOCK: Final[int] = 4
+COLOR_WEATHER: Final[int] = 5
+COLOR_BORDER: Final[int] = 6
+COLOR_BANNER: Final[int] = 7
 
 
 def render_big_text(text: str) -> list[str]:
-    """Render digits and colons into 5 lines of Unicode block art."""
+    """Render digits and colons into 5 lines of Unicode block art.
+
+    Args:
+        text: String of digits and colons (e.g. ``"25:00"``).
+
+    Returns:
+        Five equal-height text rows representing the rendered glyphs.
+    """
     rows = ["" for _ in range(5)]
     for idx, ch in enumerate(text):
         glyph = BIG_DIGITS.get(ch, BIG_DIGITS["0"])
@@ -111,12 +123,30 @@ def render_big_text(text: str) -> list[str]:
 
 
 def render_progress_bar(progress: float, width: int) -> str:
+    """Render a Unicode progress bar for a ratio in ``[0.0, 1.0]``.
+
+    Args:
+        progress: Completion ratio clamped to ``[0.0, 1.0]``.
+        width: Total character width of the bar.
+
+    Returns:
+        String of ``width`` block characters.
+    """
     clamped = min(1.0, max(0.0, progress))
     filled = int(round(clamped * width))
     return ("█" * filled) + ("░" * (width - filled))
 
 
 def truncate_text(text: str, max_len: int) -> str:
+    """Truncate ``text`` to at most ``max_len`` characters with an ellipsis.
+
+    Args:
+        text: Input string to truncate.
+        max_len: Maximum allowed length.
+
+    Returns:
+        Truncated string fitting within ``max_len`` characters.
+    """
     if max_len <= 0:
         return ""
     if len(text) <= max_len:
@@ -137,17 +167,29 @@ class PomodoroApp:
         bell: bool = True,
         weather_service: WeatherService | None = None,
     ) -> None:
-        self.timer = PomodoroTimer(config=config)
-        self.weather = weather_service or WeatherService(location=location)
-        self.use_fahrenheit = use_fahrenheit
-        self.bell = bell
-        self._has_colors = False
-        self._editing_location = False
-        self._location_buffer = location
+        """Initialize the TUI application state.
+
+        Args:
+            config: Timer durations and cycle settings. Uses defaults if omitted.
+            location: Initial city/location query, or empty for auto-detection.
+            use_fahrenheit: Display weather in °F and mph when ``True``.
+            bell: Ring the terminal bell when a session finishes.
+            weather_service: Optional custom ``WeatherService`` instance.
+        """
+        self.timer: PomodoroTimer = PomodoroTimer(config=config)
+        self.weather: WeatherService = weather_service or WeatherService(
+            location=location
+        )
+        self.use_fahrenheit: bool = use_fahrenheit
+        self.bell: bool = bell
+        self._has_colors: bool = False
+        self._editing_location: bool = False
+        self._location_buffer: str = location
         self._flash_message: str | None = None
         self._flash_until: datetime | None = None
 
     def run(self) -> None:
+        """Start the background weather service and run the curses event loop."""
         locale.setlocale(locale.LC_ALL, "")
         self.weather.start()
         try:
@@ -157,7 +199,16 @@ class PomodoroApp:
         finally:
             self.weather.stop()
 
+    @staticmethod
+    def _set_cursor_visibility(visible: int) -> None:
+        """Set curses cursor visibility, ignoring unsupported-terminal errors."""
+        try:
+            curses.curs_set(visible)
+        except curses.error:
+            pass
+
     def _init_colors(self) -> None:
+        """Initialize terminal color pairs if the terminal supports color."""
         if not curses.has_colors():
             self._has_colors = False
             return
@@ -178,11 +229,13 @@ class PomodoroApp:
         self._has_colors = True
 
     def _color(self, pair_id: int, extra: int = 0) -> int:
+        """Return curses attributes combining ``pair_id`` with ``extra`` flags."""
         if self._has_colors:
             return curses.color_pair(pair_id) | extra
         return extra
 
     def _mode_color_pair(self, mode: TimerMode) -> int:
+        """Return the color pair ID associated with ``mode``."""
         if mode is TimerMode.FOCUS:
             return COLOR_FOCUS
         if mode is TimerMode.SHORT_BREAK:
@@ -190,17 +243,16 @@ class PomodoroApp:
         return COLOR_LONG_BREAK
 
     def _set_flash(self, message: str, seconds: float = 4.0) -> None:
+        """Display a temporary status banner message for ``seconds`` seconds."""
         self._flash_message = message
         self._flash_until = datetime.now() + timedelta(seconds=seconds)
 
     def _main_loop(self, stdscr: curses.window) -> None:
+        """Run the curses tick, render, and keyboard-input loop."""
         self._init_colors()
-        try:
-            curses.curs_set(0)
-        except curses.error:
-            pass
+        self._set_cursor_visibility(0)
         stdscr.nodelay(False)
-        stdscr.timeout(100)
+        stdscr.timeout(POLL_TIMEOUT_MS)
         stdscr.keypad(True)
 
         while True:
@@ -231,7 +283,14 @@ class PomodoroApp:
                 break
 
     def _handle_key(self, key: int) -> bool:
-        """Process a keypress. Returns False when the app should exit."""
+        """Process a keypress.
+
+        Args:
+            key: Key code returned by ``stdscr.getch()``.
+
+        Returns:
+            ``False`` when the application should exit, ``True`` otherwise.
+        """
         if self._editing_location:
             return self._handle_location_input(key)
 
@@ -265,26 +324,25 @@ class PomodoroApp:
         elif key in (ord("l"), ord("L")):
             self._editing_location = True
             self._location_buffer = self.weather.get_state().location_query
-            try:
-                curses.curs_set(1)
-            except curses.error:
-                pass
+            self._set_cursor_visibility(1)
         return True
 
     def _handle_location_input(self, key: int) -> bool:
+        """Process a keypress while editing the weather location inline.
+
+        Args:
+            key: Key code returned by ``stdscr.getch()``.
+
+        Returns:
+            Always ``True`` so the main loop stays active.
+        """
         if key == 27:  # Esc
             self._editing_location = False
-            try:
-                curses.curs_set(0)
-            except curses.error:
-                pass
+            self._set_cursor_visibility(0)
             return True
         if key in (10, 13, curses.KEY_ENTER):
             self._editing_location = False
-            try:
-                curses.curs_set(0)
-            except curses.error:
-                pass
+            self._set_cursor_visibility(0)
             query = self._location_buffer.strip()
             self.weather.set_location(query)
             label = query if query else "auto-detect"
@@ -293,7 +351,7 @@ class PomodoroApp:
         if key in (curses.KEY_BACKSPACE, 127, 8):
             self._location_buffer = self._location_buffer[:-1]
             return True
-        if 32 <= key <= 126 and len(self._location_buffer) < 40:
+        if 32 <= key <= 126 and len(self._location_buffer) < MAX_LOCATION_LENGTH:
             self._location_buffer += chr(key)
         return True
 
@@ -305,6 +363,7 @@ class PomodoroApp:
         text: str,
         attr: int = 0,
     ) -> None:
+        """Write ``text`` at ``(y, x)``, clipping to window bounds safely."""
         max_y, max_x = win.getmaxyx()
         if y < 0 or y >= max_y or x >= max_x:
             return
@@ -331,6 +390,7 @@ class PomodoroApp:
         right: str,
         attr: int,
     ) -> None:
+        """Draw a horizontal card border or divider line."""
         line = left + (fill * (width - 2)) + right
         self._safe_addstr(win, y, x, line, attr)
 
@@ -342,15 +402,20 @@ class PomodoroApp:
         width: int,
         border_attr: int,
     ) -> None:
+        """Draw left and right vertical borders for one row of the card."""
         self._safe_addstr(win, y, x, "│", border_attr)
         self._safe_addstr(win, y, x + width - 1, "│", border_attr)
 
     def _draw(self, stdscr: curses.window) -> None:
+        """Render the complete TUI card onto ``stdscr``."""
         stdscr.erase()
         max_y, max_x = stdscr.getmaxyx()
 
         if max_x < MIN_WIDTH or max_y < MIN_HEIGHT:
-            msg = f"Terminal too small ({max_x}x{max_y}). Need >= {MIN_WIDTH}x{MIN_HEIGHT}."
+            msg = (
+                f"Terminal too small ({max_x}x{max_y}). "
+                f"Need >= {MIN_WIDTH}x{MIN_HEIGHT}."
+            )
             self._safe_addstr(
                 stdscr,
                 max_y // 2,
@@ -361,8 +426,8 @@ class PomodoroApp:
             stdscr.refresh()
             return
 
-        card_w = min(74, max(MIN_WIDTH, max_x - 4))
-        card_h = 20
+        card_w = min(CARD_MAX_WIDTH, max(MIN_WIDTH, max_x - 4))
+        card_h = CARD_HEIGHT
         start_x = (max_x - card_w) // 2
         start_y = (max_y - card_h) // 2
         inner_w = card_w - 4  # 1 border + 1 padding on each side
@@ -373,11 +438,17 @@ class PomodoroApp:
         mode_attr = self._color(mode_pair, curses.A_BOLD)
 
         # Outer box & dividers
-        self._draw_box_line(stdscr, start_y, start_x, card_w, "╭", "─", "╮", border_attr)
+        self._draw_box_line(
+            stdscr, start_y, start_x, card_w, "╭", "─", "╮", border_attr
+        )
         for row in range(1, card_h - 1):
             self._draw_frame_row(stdscr, start_y + row, start_x, card_w, border_attr)
-        self._draw_box_line(stdscr, start_y + 2, start_x, card_w, "├", "─", "┤", border_attr)
-        self._draw_box_line(stdscr, start_y + 4, start_x, card_w, "├", "─", "┤", border_attr)
+        self._draw_box_line(
+            stdscr, start_y + 2, start_x, card_w, "├", "─", "┤", border_attr
+        )
+        self._draw_box_line(
+            stdscr, start_y + 4, start_x, card_w, "├", "─", "┤", border_attr
+        )
         self._draw_box_line(
             stdscr, start_y + card_h - 4, start_x, card_w, "├", "─", "┤", border_attr
         )
@@ -479,6 +550,7 @@ class PomodoroApp:
         width: int,
         state: WeatherState,
     ) -> None:
+        """Render the current weather summary, loading state, or error message."""
         if state.data is not None:
             summary = state.data.format_summary(use_fahrenheit=self.use_fahrenheit)
             stamp = (
@@ -510,6 +582,7 @@ class PomodoroApp:
         x: int,
         width: int,
     ) -> None:
+        """Render the centered Pomodoro mode selector tabs."""
         tabs = [
             (TimerMode.FOCUS, "[1] FOCUS"),
             (TimerMode.SHORT_BREAK, "[2] SHORT BREAK"),
@@ -523,7 +596,10 @@ class PomodoroApp:
                 self._safe_addstr(stdscr, y, cursor_x, sep, curses.A_DIM)
                 cursor_x += len(sep)
             if mode is self.timer.mode:
-                attr = self._color(self._mode_color_pair(mode), curses.A_BOLD | curses.A_UNDERLINE)
+                attr = self._color(
+                    self._mode_color_pair(mode),
+                    curses.A_BOLD | curses.A_UNDERLINE,
+                )
             else:
                 attr = curses.A_DIM
             self._safe_addstr(stdscr, y, cursor_x, label, attr)
@@ -537,6 +613,7 @@ class PomodoroApp:
         width: int,
         now: datetime,
     ) -> None:
+        """Render either the active flash banner or current timer status line."""
         if self._flash_message:
             text = truncate_text(self._flash_message, width)
             sx = x + max(0, (width - len(text)) // 2)
@@ -567,11 +644,14 @@ class PomodoroApp:
         x: int,
         width: int,
     ) -> None:
+        """Render either the inline location prompt or keybinding help rows."""
         if self._editing_location:
             prompt = "Location (blank = auto): "
             line1 = truncate_text(prompt + self._location_buffer, width)
             line2 = truncate_text("[Enter] Apply   [Esc] Cancel", width)
-            self._safe_addstr(stdscr, y, x, line1, self._color(COLOR_WEATHER, curses.A_BOLD))
+            self._safe_addstr(
+                stdscr, y, x, line1, self._color(COLOR_WEATHER, curses.A_BOLD)
+            )
             self._safe_addstr(stdscr, y + 1, x, line2, curses.A_DIM)
             cursor_x = min(x + len(line1), x + width - 1)
             try:
@@ -584,5 +664,9 @@ class PomodoroApp:
         row2 = "[+/-] ±1m  [w] Weather  [l] Location  [u] °C/°F  [q] Quit"
         r1 = truncate_text(row1, width)
         r2 = truncate_text(row2, width)
-        self._safe_addstr(stdscr, y, x + max(0, (width - len(r1)) // 2), r1, curses.A_DIM)
-        self._safe_addstr(stdscr, y + 1, x + max(0, (width - len(r2)) // 2), r2, curses.A_DIM)
+        self._safe_addstr(
+            stdscr, y, x + max(0, (width - len(r1)) // 2), r1, curses.A_DIM
+        )
+        self._safe_addstr(
+            stdscr, y + 1, x + max(0, (width - len(r2)) // 2), r2, curses.A_DIM
+        )

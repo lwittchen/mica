@@ -1,1 +1,1 @@
-"""Terminal Pomodoro timer with live clock and weather."""
+"""Terminal Pomodoro timer with live local clock and weather."""

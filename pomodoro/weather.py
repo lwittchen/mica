@@ -1,19 +1,25 @@
 """Background weather fetching service using free, keyless APIs."""
 
-from dataclasses import dataclass
-from datetime import datetime
 import json
 import threading
-from typing import Callable
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any, Final
 from urllib.error import URLError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 
-USER_AGENT = "pomodoro-tui/0.1 (Python urllib)"
-DEFAULT_TIMEOUT = 6.0
-DEFAULT_REFRESH_SECONDS = 900.0  # 15 minutes
+type JsonObject = dict[str, Any]
+type HttpGet = Callable[[str], JsonObject]
 
-WMO_CODES: dict[int, str] = {
+USER_AGENT: Final[str] = "pomodoro-tui/0.1 (Python urllib)"
+DEFAULT_TIMEOUT: Final[float] = 6.0
+DEFAULT_REFRESH_SECONDS: Final[float] = 900.0  # 15 minutes
+_MIN_REFRESH_SECONDS: Final[float] = 30.0
+_KMH_TO_MPH: Final[float] = 0.621371
+
+WMO_CODES: Final[dict[int, str]] = {
     0: "Clear sky",
     1: "Mainly clear",
     2: "Partly cloudy",
@@ -45,8 +51,25 @@ WMO_CODES: dict[int, str] = {
 }
 
 
+def _celsius_to_fahrenheit(celsius: float) -> float:
+    """Convert a temperature in degrees Celsius to degrees Fahrenheit."""
+    return celsius * 9.0 / 5.0 + 32.0
+
+
 @dataclass(frozen=True)
 class WeatherData:
+    """Snapshot of current weather conditions for a resolved location.
+
+    Attributes:
+        location: Display name of the resolved city/region.
+        temperature_c: Current temperature in degrees Celsius.
+        feels_like_c: Apparent temperature in degrees Celsius.
+        condition: Human-readable weather condition summary.
+        humidity_pct: Relative humidity percentage, if reported.
+        wind_kmh: Wind speed in km/h, if reported.
+        updated_at: Local timestamp when the data was fetched.
+    """
+
     location: str
     temperature_c: float
     feels_like_c: float
@@ -56,12 +79,21 @@ class WeatherData:
     updated_at: datetime
 
     def format_summary(self, use_fahrenheit: bool = False) -> str:
+        """Format a single-line weather summary for the TUI status bar.
+
+        Args:
+            use_fahrenheit: Format temperatures in °F and wind in mph when ``True``,
+                otherwise use °C and km/h.
+
+        Returns:
+            Human-readable weather string separated by middle dots.
+        """
         if use_fahrenheit:
-            temp = self.temperature_c * 9.0 / 5.0 + 32.0
-            feels = self.feels_like_c * 9.0 / 5.0 + 32.0
+            temp = _celsius_to_fahrenheit(self.temperature_c)
+            feels = _celsius_to_fahrenheit(self.feels_like_c)
             temp_str = f"{temp:.0f}°F (feels {feels:.0f}°F)"
             wind_str = (
-                f"Wind {self.wind_kmh * 0.621371:.0f} mph"
+                f"Wind {self.wind_kmh * _KMH_TO_MPH:.0f} mph"
                 if self.wind_kmh is not None
                 else None
             )
@@ -81,27 +113,72 @@ class WeatherData:
         return " · ".join(parts)
 
 
+type WeatherFetcher = Callable[[str], WeatherData]
+
+
 @dataclass(frozen=True)
 class WeatherState:
+    """Thread-safe snapshot of the background weather poller state.
+
+    Attributes:
+        data: Most recently fetched weather data, if available.
+        loading: Whether a refresh request is currently in flight.
+        error: Error message from the most recent failed fetch, if any.
+        location_query: Active user location query (empty means IP auto-detect).
+    """
+
     data: WeatherData | None = None
     loading: bool = False
     error: str | None = None
     location_query: str = ""
 
 
-def _http_get_json(url: str, timeout: float = DEFAULT_TIMEOUT) -> dict:
-    req = Request(url, headers={"User-Agent": USER_AGENT, "Accept": "application/json"})
+def _http_get_json(url: str, timeout: float = DEFAULT_TIMEOUT) -> JsonObject:
+    """Perform an HTTP GET request and decode the JSON object response.
+
+    Args:
+        url: Target HTTP(S) URL.
+        timeout: Socket timeout in seconds.
+
+    Returns:
+        Decoded top-level JSON object.
+
+    Raises:
+        ValueError: If the response body is not valid JSON or not a JSON object.
+        URLError: If the network request fails.
+    """
+    req = Request(
+        url,
+        headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
+    )
     with urlopen(req, timeout=timeout) as resp:
         charset = resp.headers.get_content_charset() or "utf-8"
-        return json.loads(resp.read().decode(charset))
+        parsed = json.loads(resp.read().decode(charset))
+    if not isinstance(parsed, dict):
+        raise ValueError("Expected JSON object in response")
+    return parsed
 
 
 def _fetch_open_meteo_for_coords(
     lat: float,
     lon: float,
     location_name: str,
-    http_get: Callable[[str], dict] = _http_get_json,
+    http_get: HttpGet = _http_get_json,
 ) -> WeatherData:
+    """Fetch current weather from Open-Meteo for explicit coordinates.
+
+    Args:
+        lat: Latitude in decimal degrees.
+        lon: Longitude in decimal degrees.
+        location_name: Display name to attach to the returned ``WeatherData``.
+        http_get: Injectable HTTP JSON getter for testing.
+
+    Returns:
+        Parsed ``WeatherData`` snapshot.
+
+    Raises:
+        ValueError: If required current-weather fields are missing.
+    """
     url = (
         "https://api.open-meteo.com/v1/forecast"
         f"?latitude={lat:.4f}&longitude={lon:.4f}"
@@ -141,8 +218,20 @@ def _fetch_open_meteo_for_coords(
 
 def _fetch_via_open_meteo(
     location: str,
-    http_get: Callable[[str], dict] = _http_get_json,
+    http_get: HttpGet = _http_get_json,
 ) -> WeatherData:
+    """Resolve ``location`` (or IP geolocation) and fetch weather via Open-Meteo.
+
+    Args:
+        location: City/location query, or empty string for IP auto-detection.
+        http_get: Injectable HTTP JSON getter for testing.
+
+    Returns:
+        Parsed ``WeatherData`` snapshot.
+
+    Raises:
+        ValueError: If geocoding or IP geolocation fails.
+    """
     query = location.strip()
     if query:
         geo_url = (
@@ -174,8 +263,20 @@ def _fetch_via_open_meteo(
 
 def _fetch_via_wttr(
     location: str,
-    http_get: Callable[[str], dict] = _http_get_json,
+    http_get: HttpGet = _http_get_json,
 ) -> WeatherData:
+    """Fetch current weather from wttr.in as a fallback provider.
+
+    Args:
+        location: City/location query, or empty string for IP auto-detection.
+        http_get: Injectable HTTP JSON getter for testing.
+
+    Returns:
+        Parsed ``WeatherData`` snapshot.
+
+    Raises:
+        ValueError: If the response omits ``current_condition``.
+    """
     query = quote(location.strip()) if location.strip() else ""
     url = f"https://wttr.in/{query}?format=j1"
     payload = http_get(url)
@@ -187,7 +288,8 @@ def _fetch_via_wttr(
     temp_c = float(cur["temp_C"])
     feels_c = float(cur.get("FeelsLikeC", temp_c))
     humidity = int(cur["humidity"]) if cur.get("humidity") is not None else None
-    wind_kmh = float(cur["windspeedKmph"]) if cur.get("windspeedKmph") is not None else None
+    raw_wind = cur.get("windspeedKmph")
+    wind_kmh = float(raw_wind) if raw_wind is not None else None
     desc_list = cur.get("weatherDesc") or []
     condition = (
         str(desc_list[0].get("value", "Unknown")).strip()
@@ -221,9 +323,20 @@ def _fetch_via_wttr(
 
 def fetch_weather(
     location: str = "",
-    http_get: Callable[[str], dict] = _http_get_json,
+    http_get: HttpGet = _http_get_json,
 ) -> WeatherData:
-    """Fetch current weather via Open-Meteo, falling back to wttr.in."""
+    """Fetch current weather via Open-Meteo, falling back to wttr.in.
+
+    Args:
+        location: City/location query, or empty string for IP auto-detection.
+        http_get: Injectable HTTP JSON getter for testing.
+
+    Returns:
+        Current ``WeatherData`` from the first provider that succeeds.
+
+    Raises:
+        RuntimeError: If all weather providers fail.
+    """
     errors: list[str] = []
     for fetcher in (_fetch_via_open_meteo, _fetch_via_wttr):
         try:
@@ -240,14 +353,21 @@ class WeatherService:
         self,
         location: str = "",
         refresh_seconds: float = DEFAULT_REFRESH_SECONDS,
-        fetcher: Callable[[str], WeatherData] = fetch_weather,
+        fetcher: WeatherFetcher = fetch_weather,
     ) -> None:
-        self._lock = threading.Lock()
-        self._wakeup = threading.Event()
-        self._stop_event = threading.Event()
-        self._refresh_seconds = max(30.0, refresh_seconds)
-        self._fetcher = fetcher
-        self._state = WeatherState(
+        """Initialize the weather polling service.
+
+        Args:
+            location: Initial city/location query, or empty for auto-detection.
+            refresh_seconds: Polling interval in seconds (clamped to >= 30s).
+            fetcher: Callable that fetches ``WeatherData`` for a location query.
+        """
+        self._lock: threading.Lock = threading.Lock()
+        self._wakeup: threading.Event = threading.Event()
+        self._stop_event: threading.Event = threading.Event()
+        self._refresh_seconds: float = max(_MIN_REFRESH_SECONDS, refresh_seconds)
+        self._fetcher: WeatherFetcher = fetcher
+        self._state: WeatherState = WeatherState(
             data=None,
             loading=True,
             error=None,
@@ -256,6 +376,7 @@ class WeatherService:
         self._thread: threading.Thread | None = None
 
     def start(self) -> None:
+        """Start the background weather polling daemon thread if not running."""
         if self._thread is not None and self._thread.is_alive():
             return
         self._stop_event.clear()
@@ -267,14 +388,17 @@ class WeatherService:
         self._thread.start()
 
     def stop(self) -> None:
+        """Signal the background polling thread to stop."""
         self._stop_event.set()
         self._wakeup.set()
 
     def get_state(self) -> WeatherState:
+        """Return the latest immutable ``WeatherState`` snapshot."""
         with self._lock:
             return self._state
 
     def refresh_now(self) -> None:
+        """Trigger an immediate weather refresh on the polling thread."""
         with self._lock:
             self._state = WeatherState(
                 data=self._state.data,
@@ -285,6 +409,11 @@ class WeatherService:
         self._wakeup.set()
 
     def set_location(self, location: str) -> None:
+        """Update the target location query and trigger an immediate refresh.
+
+        Args:
+            location: New city/location query, or empty string for auto-detection.
+        """
         cleaned = location.strip()
         with self._lock:
             self._state = WeatherState(
@@ -296,6 +425,7 @@ class WeatherService:
         self._wakeup.set()
 
     def _run(self) -> None:
+        """Poll weather periodically until ``stop()`` is called."""
         while not self._stop_event.is_set():
             self._wakeup.clear()
             with self._lock:
@@ -310,7 +440,7 @@ class WeatherService:
             try:
                 data = self._fetcher(query)
                 with self._lock:
-                    # Only apply if location didn't change mid-flight
+                    # Only apply if location didn't change mid-flight.
                     if self._state.location_query == query:
                         self._state = WeatherState(
                             data=data,

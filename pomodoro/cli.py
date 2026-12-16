@@ -2,48 +2,85 @@
 
 import argparse
 import sys
+from collections.abc import Sequence
+from typing import Final
 
 from pomodoro.timer import TimerConfig
 from pomodoro.ui import PomodoroApp
 
+_DEFAULT_CONFIG: Final[TimerConfig] = TimerConfig()
+
 
 def _positive_int(value: str) -> int:
-    parsed = int(value)
+    """Parse ``value`` as a strictly positive integer for ``argparse``.
+
+    Args:
+        value: Raw command-line argument string.
+
+    Returns:
+        Parsed positive integer.
+
+    Raises:
+        argparse.ArgumentTypeError: If ``value`` is not an integer > 0.
+    """
+    try:
+        parsed = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("must be a positive integer") from exc
     if parsed <= 0:
         raise argparse.ArgumentTypeError("must be a positive integer")
     return parsed
 
 
 def build_parser() -> argparse.ArgumentParser:
+    """Build and configure the command-line argument parser.
+
+    Returns:
+        Configured ``argparse.ArgumentParser`` instance.
+    """
     parser = argparse.ArgumentParser(
-        description="A terminal Pomodoro timer with live local clock and current weather.",
+        description=(
+            "A terminal Pomodoro timer with live local clock and current weather."
+        ),
     )
     parser.add_argument(
         "-w",
         "--work",
         type=_positive_int,
-        default=25,
-        help="Focus session duration in minutes (default: 25)",
+        default=_DEFAULT_CONFIG.focus_minutes,
+        help=(
+            "Focus session duration in minutes "
+            f"(default: {_DEFAULT_CONFIG.focus_minutes})"
+        ),
     )
     parser.add_argument(
         "-s",
         "--short-break",
         type=_positive_int,
-        default=5,
-        help="Short break duration in minutes (default: 5)",
+        default=_DEFAULT_CONFIG.short_break_minutes,
+        help=(
+            "Short break duration in minutes "
+            f"(default: {_DEFAULT_CONFIG.short_break_minutes})"
+        ),
     )
     parser.add_argument(
         "-l",
         "--long-break",
         type=_positive_int,
-        default=15,
-        help="Long break duration in minutes (default: 15)",
+        default=_DEFAULT_CONFIG.long_break_minutes,
+        help=(
+            "Long break duration in minutes "
+            f"(default: {_DEFAULT_CONFIG.long_break_minutes})"
+        ),
     )
     parser.add_argument(
         "--sessions",
         type=_positive_int,
-        default=4,
-        help="Focus sessions before a long break (default: 4)",
+        default=_DEFAULT_CONFIG.sessions_before_long_break,
+        help=(
+            "Focus sessions before a long break "
+            f"(default: {_DEFAULT_CONFIG.sessions_before_long_break})"
+        ),
     )
     parser.add_argument(
         "--location",
@@ -66,7 +103,15 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
+    """Parse CLI arguments and launch the Pomodoro TUI application.
+
+    Args:
+        argv: Optional argument list; defaults to ``sys.argv[1:]`` when ``None``.
+
+    Returns:
+        Process exit status code (``0`` on normal exit).
+    """
     args = build_parser().parse_args(argv)
     config = TimerConfig(
         focus_minutes=args.work,

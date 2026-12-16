@@ -1,8 +1,9 @@
 """Unit tests for weather fetching, formatting, and background polling."""
 
-from datetime import datetime
 import time
 import unittest
+from datetime import datetime
+from typing import Any
 from urllib.error import URLError
 
 from pomodoro.ui import render_big_text, render_progress_bar, truncate_text
@@ -10,8 +11,12 @@ from pomodoro.weather import WeatherData, WeatherService, fetch_weather
 
 
 class WeatherTests(unittest.TestCase):
+    """Test cases for weather fetching, background polling, and UI helpers."""
+
     def test_open_meteo_named_location(self) -> None:
-        def fake_get(url: str) -> dict:
+        """Verify geocoding, Open-Meteo parsing, and unit formatting."""
+
+        def fake_get(url: str) -> dict[str, Any]:
             if "geocoding-api.open-meteo.com" in url:
                 return {
                     "results": [
@@ -44,7 +49,9 @@ class WeatherTests(unittest.TestCase):
         self.assertIn("65°F", data.format_summary(use_fahrenheit=True))
 
     def test_fallback_to_wttr_when_open_meteo_fails(self) -> None:
-        def fake_get(url: str) -> dict:
+        """Verify fallback to wttr.in when Open-Meteo raises a network error."""
+
+        def fake_get(url: str) -> dict[str, Any]:
             if "wttr.in" in url:
                 return {
                     "current_condition": [
@@ -71,6 +78,7 @@ class WeatherTests(unittest.TestCase):
         self.assertAlmostEqual(data.temperature_c, 10.0)
 
     def test_weather_service_background_updates(self) -> None:
+        """Verify initial fetch and location update on the background poller."""
         calls: list[str] = []
 
         def fake_fetcher(loc: str) -> WeatherData:
@@ -103,14 +111,22 @@ class WeatherTests(unittest.TestCase):
             deadline = time.monotonic() + 2.0
             while time.monotonic() < deadline:
                 st = svc.get_state()
-                if st.data is not None and st.data.location == "Tokyo" and not st.loading:
+                if (
+                    st.data is not None
+                    and st.data.location == "Tokyo"
+                    and not st.loading
+                ):
                     break
                 time.sleep(0.02)
-            self.assertEqual(svc.get_state().data.location, "Tokyo")
+            updated = svc.get_state()
+            self.assertIsNotNone(updated.data)
+            assert updated.data is not None
+            self.assertEqual(updated.data.location, "Tokyo")
         finally:
             svc.stop()
 
     def test_ui_helpers(self) -> None:
+        """Verify block-digit rendering, progress bar, and text truncation."""
         rows = render_big_text("25:00")
         self.assertEqual(len(rows), 5)
         self.assertTrue(all(len(r) == len(rows[0]) for r in rows))
