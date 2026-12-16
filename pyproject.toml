@@ -1,0 +1,19 @@
+[project]
+name = "mica"
+version = "0.1.0"
+description = "A small terminal Pomodoro timer with live local clock and current weather"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = []
+
+[project.scripts]
+mica = "pomodoro.cli:main"
+pomodoro = "pomodoro.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.10.0,<0.11.0"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "pomodoro"
+module-root = ""
