@@ -4,7 +4,9 @@ version = "0.1.0"
 description = "A small terminal Pomodoro timer with live local clock and current weather"
 readme = "README.md"
 requires-python = ">=3.14"
-dependencies = []
+dependencies = [
+    "textual>=8.2.8",
+]
 
 [project.scripts]
 mica = "pomodoro.cli:main"
@@ -17,3 +19,14 @@ build-backend = "uv_build"
 [tool.uv.build-backend]
 module-name = "pomodoro"
 module-root = ""
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+]

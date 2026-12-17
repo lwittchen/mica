@@ -1,6 +1,6 @@
 # Mica (Pomodoro TUI)
 
-A lightweight, zero-dependency Python terminal Pomodoro timer that also shows the current local date/time and live weather.
+A lightweight Python terminal Pomodoro timer built with [Textual](https://textual.textualize.io/) that also shows the current local date/time and live weather.
 
 ## Install & Run
 
@@ -10,8 +10,8 @@ A lightweight, zero-dependency Python terminal Pomodoro timer that also shows th
 # Run directly from this directory
 uvx --from . mica
 
-# Or from a Git repository (once pushed)
-uvx --from git+https://github.com/<user>/<repo> mica
+# Or directly from GitHub
+uvx --from git+https://github.com/lwittchen/mica mica
 ```
 
 ### Permanent install with `uv tool install`
@@ -19,6 +19,9 @@ uvx --from git+https://github.com/<user>/<repo> mica
 ```bash
 # Install onto your PATH (provides both `mica` and `pomodoro`)
 uv tool install .
+
+# Or directly from GitHub
+uv tool install git+https://github.com/lwittchen/mica
 
 mica
 # or:
@@ -58,6 +61,6 @@ mica --work 25 --short-break 5 --long-break 15 --location "Berlin" --units c
 | `1` / `2` / `3` | Switch to Focus / Short Break / Long Break |
 | `+` / `-` | Add or subtract 1 minute |
 | `w` | Refresh weather |
-| `l` | Change weather location inline |
+| `l` | Change weather location |
 | `u` | Toggle °C / °F |
 | `q` / `Ctrl-C` | Quit |
